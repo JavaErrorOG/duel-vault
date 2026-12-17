@@ -38,10 +38,22 @@
 
   <section id="scan" class="page">
     <div class="section-head"><div><div class="eyebrow">QUICK CAPTURE</div><h2>Scan a card</h2></div></div>
-    <div class="scan-panel">
-      <div class="scan-frame"><div class="frame-corner tl"></div><div class="frame-corner tr"></div><div class="frame-corner bl"></div><div class="frame-corner br"></div><div class="scan-symbol">▧</div><p>Place one card inside the frame</p></div>
+    <div class="live-panel">
+      <div class="live-head"><div><strong>Live multi-card scanner</strong><p class="small muted">Point your camera at several cards. No shutter required.</p></div><span id="liveState" class="live-state">OFF</span></div>
+      <div id="liveStage" class="live-stage">
+        <video id="liveVideo" playsinline muted autoplay></video>
+        <canvas id="liveOverlay"></canvas>
+        <div id="livePlaceholder" class="live-placeholder"><div class="scan-symbol">▧</div><p>Start camera to detect cards</p></div>
+      </div>
+      <div class="row live-controls"><button id="startCameraBtn" class="primary">Start live camera</button><button id="stopCameraBtn" class="secondary" disabled>Stop</button></div>
+      <div class="legend"><span><i class="dot green"></i>Already in collection</span><span><i class="dot red"></i>New / not saved</span><span><i class="dot amber"></i>Detected, identifying</span></div>
+      <p id="liveStatus" class="small muted">Live analysis runs on your phone. Allow camera access when prompted.</p>
+      <div id="liveResults" class="live-results"></div>
+    </div>
+    <div class="scan-panel" style="margin-top:14px">
+      <strong>Single-card scan (alternative)</strong>
       <label class="primary file-label">Take photo / Choose image<input id="scanInput" type="file" accept="image/*" capture="environment"></label>
-      <p class="small muted">For best results, photograph one card at a time, straight-on, with good lighting and minimal glare.</p>
+      <p class="small muted">Use this if a card is angled, overlapping, or difficult for the live scanner to read.</p>
     </div>
     <div id="scanPreviewWrap" class="hidden">
       <img id="scanPreview" class="scan-preview" alt="Card scan preview">
@@ -84,6 +96,7 @@
   </section>
 </main>
 <div id="toast" class="toast"></div>
+<script src="https://docs.opencv.org/4.x/opencv.js" async></script>
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
 <script src="./app.js"></script>
 </body>

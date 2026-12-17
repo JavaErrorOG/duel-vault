@@ -4,6 +4,8 @@ A mobile-first, installable web app for scanning, cataloguing and manually confi
 
 ## Included
 - iPhone camera/photo capture
+- Live camera mode with simultaneous card-shaped region detection and OCR-assisted identification
+- Green overlay for cards matched to saved collection entries; red for recognised cards not in the collection; amber while reading
 - OCR-assisted name/card-number recognition using Tesseract.js
 - YGOPRODeck v7 card lookup, artwork, set/rarity/printing details
 - Local IndexedDB collection database
@@ -15,7 +17,7 @@ A mobile-first, installable web app for scanning, cataloguing and manually confi
 
 ## Important limitations
 - This is a first working prototype, not an App Store-native application.
-- OCR is a helper, not guaranteed recognition. Check the suggested card before saving.
+- Live vision is a prototype using OpenCV quadrilateral/card-shape detection plus OCR of the card title area; it is not a trained end-to-end object-recognition model. It works best with separated, upright, well-lit cards. Overlapping, angled, sleeved/glare-heavy, distant or partially hidden cards may be missed or misidentified. Verify each result before adding.
 - YGOPRODeck card/set prices are indicative. The API's card-level Cardmarket price is in EUR and is not a condition-specific sold-price valuation. TCGplayer data was removed from API v7.
 - Marketplace links open searches; they do not scrape websites or guarantee sold-price access. Automated marketplace price ingestion requires approved APIs/partner access and may need server-side credentials.
 - Data is local to this browser installation. Use Export regularly. This version does not synchronise across devices.
