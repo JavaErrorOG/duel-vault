@@ -43,3 +43,80 @@ function download(blob,name){const a=document.createElement('a');a.href=URL.crea
 $('exportBtn').onclick=exportData;$('backupBtn').onclick=exportData;$('restoreBtn').onclick=()=>$('restoreInput').click();$('restoreInput').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{const data=JSON.parse(await f.text());for(const c of data.cards||[])await saveCard(c);toast('Backup restored');renderDashboard()}catch(err){toast('Invalid backup file')}};
 $('deleteAllBtn').onclick=async()=>{if(!confirm('Permanently delete every saved card from this device?'))return;await new Promise((resolve,reject)=>{const tx=db.transaction('cards','readwrite');tx.objectStore('cards').clear();tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error)});toast('Collection deleted');renderDashboard()};
 (async()=>{try{db=await openDB();renderDashboard();if('serviceWorker'in navigator)navigator.serviceWorker.register('./sw.js').catch(console.warn)}catch(e){toast('Could not open local database');console.error(e)}})();
+// Live multi-card vision scanner: rectangle detection + OCR + card database lookup.
+let liveStream=null, liveTimer=null, liveBusy=false, liveWorker=null, liveSeen=new Map(), liveCards=[];
+const liveVideo=$('liveVideo'), liveCanvas=$('liveOverlay'), liveCtx=liveCanvas?.getContext('2d');
+const normName=s=>(s||'').toLowerCase().replace(/[^a-z0-9]/g,'');
+function setLiveStatus(s){if($('liveStatus'))$('liveStatus').textContent=s}
+function resizeLiveCanvas(){if(!liveVideo||!liveVideo.videoWidth)return;const stage=$('liveStage');liveCanvas.width=liveVideo.videoWidth;liveCanvas.height=liveVideo.videoHeight;liveCanvas.style.width='100%';liveCanvas.style.height='100%'}
+async function startLiveCamera(){
+  try{
+    if(!navigator.mediaDevices?.getUserMedia)throw new Error('Camera access is unavailable. Open the app using its HTTPS address in Safari.');
+    liveStream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}},audio:false});
+    liveVideo.srcObject=liveStream;await liveVideo.play();$('livePlaceholder').classList.add('hidden');$('startCameraBtn').disabled=true;$('stopCameraBtn').disabled=false;$('liveState').textContent='LIVE';$('liveState').classList.add('on');resizeLiveCanvas();
+    setLiveStatus('Camera running. Looking for card-shaped objects…');
+    liveTimer=setInterval(processLiveFrame,1700);
+  }catch(e){setLiveStatus(e.message||'Could not start camera. Check Safari camera permissions.');toast('Camera could not start')}
+}
+function stopLiveCamera(){if(liveTimer)clearInterval(liveTimer);liveTimer=null;if(liveStream)liveStream.getTracks().forEach(t=>t.stop());liveStream=null;if(liveVideo)liveVideo.srcObject=null;if(liveCtx)liveCtx.clearRect(0,0,liveCanvas.width,liveCanvas.height);$('livePlaceholder').classList.remove('hidden');$('startCameraBtn').disabled=false;$('stopCameraBtn').disabled=true;$('liveState').textContent='OFF';$('liveState').classList.remove('on');setLiveStatus('Camera stopped. Your collection is unchanged.')}
+$('startCameraBtn')?.addEventListener('click',startLiveCamera);$('stopCameraBtn')?.addEventListener('click',stopLiveCamera);
+function cardRectangles(frame){
+  if(!window.cv||!cv.Mat)return [];
+  const src=cv.imread(frame), gray=new cv.Mat(), edges=new cv.Mat(), contours=new cv.MatVector(), hierarchy=new cv.Mat();
+  try{
+    cv.cvtColor(src,gray,cv.COLOR_RGBA2GRAY);cv.GaussianBlur(gray,gray,new cv.Size(5,5),0);cv.Canny(gray,edges,55,150);cv.findContours(edges,contours,hierarchy,cv.RETR_LIST,cv.CHAIN_APPROX_SIMPLE);
+    const found=[];const area=src.cols*src.rows;
+    for(let i=0;i<contours.size();i++){
+      const cnt=contours.get(i), peri=cv.arcLength(cnt,true), approx=new cv.Mat();cv.approxPolyDP(cnt,approx,.025*peri,true);
+      if(approx.rows===4&&cv.isContourConvex(approx)){
+        const r=cv.boundingRect(approx), a=r.width*r.height, ratio=r.width/r.height;
+        if(a>area*.025&&a<area*.92&&ratio>.52&&ratio<.88)found.push({x:r.x,y:r.y,w:r.width,h:r.height,area:a});
+      }
+      cnt.delete();approx.delete();
+    }
+    found.sort((a,b)=>b.area-a.area);const unique=[];
+    for(const r of found){if(!unique.some(q=>{const ix=Math.max(0,Math.min(r.x+r.w,q.x+q.w)-Math.max(r.x,q.x)),iy=Math.max(0,Math.min(r.y+r.h,q.y+q.h)-Math.max(r.y,q.y));const inter=ix*iy;return inter/(r.area+q.area-inter)>.48}))unique.push(r)}
+    return unique.slice(0,16);
+  }finally{src.delete();gray.delete();edges.delete();contours.delete();hierarchy.delete()}
+}
+async function ocrCardRegion(frame,r){
+  const crop=document.createElement('canvas');crop.width=Math.max(120,Math.round(r.w*.92));crop.height=Math.max(50,Math.round(r.h*.27));const c=crop.getContext('2d');
+  // Card title is in the top band; inset slightly to avoid neighbouring borders.
+  c.drawImage(frame,r.x+r.w*.04,r.y+r.h*.025,r.w*.92,r.h*.27,0,0,crop.width,crop.height);
+  if(!window.Tesseract)return '';
+  const out=await Tesseract.recognize(crop,'eng',{logger:()=>{}});return (out.data.text||'').replace(/[^A-Za-z0-9' -]/g,' ').replace(/\s+/g,' ').trim();
+}
+function drawLiveBoxes(items){if(!liveCtx)return;liveCtx.clearRect(0,0,liveCanvas.width,liveCanvas.height);const scaleX=liveCanvas.width/liveVideo.videoWidth,scaleY=liveCanvas.height/liveVideo.videoHeight;
+  for(const item of items){const r=item.rect;const color=item.state==='known'?'#48dc91':item.state==='unknown'?'#ff5d67':'#f2c15b';liveCtx.strokeStyle=color;liveCtx.lineWidth=Math.max(3,liveCanvas.width/400);liveCtx.strokeRect(r.x*scaleX,r.y*scaleY,r.w*scaleX,r.h*scaleY);liveCtx.fillStyle=color;liveCtx.font=`bold ${Math.max(15,liveCanvas.width/55)}px sans-serif`;const label=item.name||'Identifying…';const y=Math.max(20,r.y*scaleY-7);liveCtx.fillText(label.slice(0,28),r.x*scaleX+3,y)}
+}
+async function identifyLiveRegion(frame,r){
+  const text=await ocrCardRegion(frame,r);if(!text||text.length<4)return {state:'unknown',name:'Card detected – text unclear',text};
+  const tokens=text.split(' ').filter(t=>t.length>2);const query=tokens.slice(0,6).join(' ');
+  try{
+    const matches=await apiSearch(query);if(!matches.length)return {state:'unknown',name:query,text};
+    // Prefer closest OCR/name overlap, then identify collection membership by API card id.
+    const scored=matches.map(c=>({c,score:tokens.filter(t=>normName(c.name).includes(normName(t))).length})).sort((a,b)=>b.score-a.score);
+    const best=scored[0].c;const saved=await allCards();const known=saved.some(c=>String(c.apiId)===String(best.id)||normName(c.name)===normName(best.name));
+    return {state:known?'known':'unknown',name:best.name,apiId:best.id,card:best,text};
+  }catch(e){return {state:'unknown',name:query,text}}
+}
+async function processLiveFrame(){
+  if(liveBusy||!liveStream||liveVideo.readyState<2)return;liveBusy=true;
+  try{
+    const frame=document.createElement('canvas');frame.width=liveVideo.videoWidth;frame.height=liveVideo.videoHeight;frame.getContext('2d').drawImage(liveVideo,0,0);
+    if(!window.cv||!cv.Mat){setLiveStatus('Loading vision engine…');return}
+    const rects=cardRectangles(frame);const items=[];
+    for(let i=0;i<rects.length;i++){
+      const r=rects[i];const key=[Math.round(r.x/frame.width*20),Math.round(r.y/frame.height*20),Math.round(r.w/frame.width*10),Math.round(r.h/frame.height*10)].join(':');
+      let cached=liveSeen.get(key);
+      if(!cached||Date.now()-cached.time>12000){cached={rect:r,state:'pending',name:'Identifying…',time:Date.now()};liveSeen.set(key,cached);items.push(cached);}
+      else {cached.rect=r;items.push(cached)}
+    }
+    drawLiveBoxes(items);setLiveStatus(rects.length?`${rects.length} card-shaped object(s) detected. Reading card titles…`:'No card outlines detected. Try flatter cards, less glare and a plain background.');
+    // OCR a maximum of two newly seen card regions per cycle to keep the phone responsive.
+    const pending=items.filter(x=>x.state==='pending').slice(0,2);
+    for(const item of pending){const result=await identifyLiveRegion(frame,item.rect);Object.assign(item,result,{time:Date.now()});}
+    drawLiveBoxes(items);renderLiveResults(items);
+  }catch(e){console.warn('Live vision frame failed',e);setLiveStatus('Vision scan paused briefly. Adjust camera and try again.')}finally{liveBusy=false}
+}
+function renderLiveResults(items){const root=$('liveResults');if(!root)return;root.innerHTML='';const visible=items.filter(x=>x.name).slice(0,8);visible.forEach(item=>{const row=document.createElement('div');row.className='live-result';const mark=item.state==='known'?'✓ IN COLLECTION':item.state==='unknown'?'NEW / CHECK':'READING';row.innerHTML=`<span class="result-mark"></span><span class="result-name"><strong></strong><small></small></span>`;row.querySelector('.result-mark').textContent=mark;row.querySelector('.result-mark').style.color=item.state==='known'?'#48dc91':item.state==='unknown'?'#ff5d67':'#f2c15b';row.querySelector('strong').textContent=item.name;row.querySelector('small').textContent=item.state==='known'?'Already saved in your collection':item.state==='unknown'?'Not matched to a saved card – verify before adding':'Analysing card title';if(item.state==='unknown'&&item.card){const b=document.createElement('button');b.className='secondary';b.textContent='Add';b.onclick=()=>chooseCard(item.card);row.append(b)}root.append(row)})}
